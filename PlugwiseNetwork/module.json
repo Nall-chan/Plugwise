@@ -8,7 +8,8 @@
         "{79827379-F36E-4ADA-8A95-5F8D1DC92FA9}"
     ],
     "childRequirements": [
-        "{CD59EBB4-B313-4ACA-A503-E646CFE0B6FD}"
+        "{CD59EBB4-B313-4ACA-A503-E646CFE0B6FD}",
+        "{98E74F29-18C0-4867-9FDD-C2AB67E7FA2D}"
     ],
     "implemented": [
         "{018EF6B5-AB94-40C6-AA53-46943E824ACF}",

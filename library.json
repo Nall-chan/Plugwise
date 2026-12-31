@@ -3,9 +3,9 @@
     "author": "Michael Tröger",
     "name": "Plugwise Library",
     "url": "https://github.com/Nall-chan/Plugwise/",
-    "version": "2.10",
-    "build": 210,
-    "date": 1792928464,
+    "version": "2.11",
+    "build": 211,
+    "date": 1798705450,
     "compatibility": {
         "version": "8.1"
     }

@@ -52,13 +52,12 @@ Ein Circle liefert Leistung und Energie, jedoch keine Spannung und keinen Strom.
 ## 2. Voraussetzungen
 
 - Symcon ab Version 8.1
-- Plugwise USB-Stick inklusive Circle+
+- Plugwise USB-Stick inklusive Circle+, direkt am Symcon-Rechner oder über das Netzwerk (z.B. ser2net)
 - Weitere Plugwise-Geräte wie Circle, Stealth, Scan, Sense oder Switch
 
 ## 3. Software-Installation
 
 Über den 'Module-Store' in Symcon das Modul 'Plugwise' hinzufügen.
-**Bei kommerzieller Nutzung (z.B. als Errichter oder Integrator) wenden Sie sich bitte an den Autor.**
 ![Module-Store](imgs/install.png)
 
 Nach der Installation über den 'Modul-Store' fragt Symcon ob die enthaltende [Konfiguratoren Instanz](PlugwiseConfigurator/) erstellt werden soll.
@@ -96,6 +95,27 @@ Stellt die Messwerte eines Gerätes in Variablen dar und schaltet das Gerät.
 | Plugwise Configurator | Configurator | PLUGWISE | {4C481455-ACE8-45FF-9C5E-02C8F70CEBC7} |
 |   Plugwise Network    |   Splitter   | PLUGWISE | {7C20491F-F145-4F1C-A69C-AAE1F60F5BD5} |
 ### 2. Changelog
+
+**Version 2.11:**
+
+**Neue Funktionen:**
+
+- Plugwise Network: Der USB-Stick kann auch über einen Client Socket angebunden werden, z.B. mit ser2net an einem anderen Rechner
+
+**Geändertes Verhalten:**
+
+- Plugwise Network: Die Zusammenfassung zeigt die Schnittstelle der I/O-Instanz, solange die MAC des Sticks nicht bekannt ist
+- Plugwise Konfigurator: Die Zusammenfassung zeigt die MAC des Sticks
+
+**Fehlerbehebungen:**
+
+- Geräte-Instanzen lieferten nach einem Neustart von Symcon keine Werte mehr, bis ihre Einstellungen erneut übernommen wurden
+- Der Konfigurator meldete nach einem Neustart von Symcon einen fehlenden aktiven Parent, auch wenn das Netzwerk aktiv war
+- Bei einem Client Socket als I/O-Instanz zeigte die Konsole immer ungespeicherte Änderungen an
+- Die Listen im Plugwise Network und im Konfigurator wurden nach dem An- und Ablernen von Geräten und nach dem Anlegen und Löschen von Geräte-Instanzen nicht aktualisiert
+- Ein aus dem Netzwerk entferntes Gerät blieb in der Liste, wenn es den anschließenden Reset nicht bestätigte
+- Das Netzwerk wurde nach einem Neustart von Symcon zweimal hintereinander gestartet
+- Trat ein Gerät von selbst dem Netzwerk bei, meldete das Plugwise Network den Fehler „Stick hat nicht reagiert“
 
 **Version 2.10:**
 
@@ -170,7 +190,7 @@ Stellt die Messwerte eines Gerätes in Variablen dar und schaltet das Gerät.
 
 ### 3. Spenden  
   
-Die Library ist für die nicht kommerzielle Nutzung kostenlos, Schenkungen als Unterstützung für den Autor werden hier akzeptiert:  
+Schenkungen als Unterstützung für den Autor werden hier akzeptiert:  
 
 PayPal:  
 [![PayPal.Me](https://img.shields.io/badge/PayPal-Me-lightblue.svg)](https://paypal.me/Nall4chan)  

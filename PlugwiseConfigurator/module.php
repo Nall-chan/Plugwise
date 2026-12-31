@@ -7,7 +7,7 @@ declare(strict_types=1);
  * @author        Michael Tröger <nall4chan@gmail.com>
  * @copyright     2017-2026 Michael Tröger
  * @license       Custom Non-Commercial Share-Alike License (see LICENSE)
- * @version       2.10
+ * @version       2.11
  */
 require_once __DIR__ . '/../libs/Plugwise.php';  // diverse Klassen
 
@@ -19,7 +19,7 @@ require_once __DIR__ . '/../libs/Plugwise.php';  // diverse Klassen
  * @author        Michael Tröger <nall4chan@gmail.com>
  * @copyright     2017-2026 Michael Tröger
  * @license       Custom Non-Commercial Share-Alike License (see LICENSE)
- * @version       2.10
+ * @version       2.11
  * @property int $ParentID Die InstanzeID des IO-Parent
  * @method int RegisterParent()
  * @method bool IORequestAction(string $Ident, mixed $Value)
@@ -55,12 +55,17 @@ class PlugwiseConfigurator extends IPSModuleStrict
     {
         $this->ParentID = 0;
         parent::ApplyChanges();
+        $this->RegisterMessage(0, IPS_KERNELSTARTED);
         $this->RegisterMessage($this->InstanceID, FM_CONNECT);
         $this->RegisterMessage($this->InstanceID, FM_DISCONNECT);
+        // Beim Start von Symcon holt MessageSink den Rest mit IPS_KERNELSTARTED nach.
         if (IPS_GetKernelRunlevel() != KR_READY) {
             return;
         }
         $this->RegisterParent();
+        if ($this->HasActiveParent()) {
+            $this->UpdateSummary();
+        }
     }
 
     /**
@@ -160,7 +165,34 @@ class PlugwiseConfigurator extends IPSModuleStrict
      */
     public function MessageSink(int $TimeStamp, int $SenderID, int $Message, array $Data): void
     {
+        if ($Message == IPS_KERNELSTARTED) {
+            $this->RegisterParent();
+            if ($this->HasActiveParent()) {
+                // Entkoppelt, weil Symcon diese Meldung synchron verarbeitet. Ist der Parent noch nicht aktiv, folgt später IM_CHANGESTATUS.
+                IPS_RunScriptText('IPS_RequestAction(' . $this->InstanceID . ',"IOChangeState",' . IS_ACTIVE . ');');
+            }
+            return;
+        }
+        // Vor KR_READY sind die Instanzen der Parents noch nicht nutzbar.
+        if (IPS_GetKernelRunlevel() != KR_READY) {
+            return;
+        }
         $this->IOMessageSink($TimeStamp, $SenderID, $Message, $Data);
+    }
+
+    /**
+     * ReceiveData
+     *
+     * Das Network meldet, dass sich die Nodes oder die Geräte-Instanzen geändert haben.
+     *
+     * @param string $JSONString
+     * @return string
+     */
+    public function ReceiveData(string $JSONString): string
+    {
+        $this->SendDebug('Receive', $JSONString, 0);
+        $this->ReloadForm();
+        return '';
     }
 
     /**
@@ -188,6 +220,7 @@ class PlugwiseConfigurator extends IPSModuleStrict
     {
         if ($State == IS_ACTIVE) {
             if ($this->HasActiveParent()) {
+                $this->UpdateSummary();
                 $this->ReloadForm();
             }
         }
@@ -204,7 +237,7 @@ class PlugwiseConfigurator extends IPSModuleStrict
         $this->SendDebug('Send Function', $Function, 0);
         $JSONData = json_encode(
             [
-                'DataID'   => '{53FBE996-B1E9-45C2-B8DB-5BD6E5E3F94C}',
+                'DataID'   => \Plugwise\DataFlow::ConfiguratorToNetwork,
                 'Function' => bin2hex($Function)]
         );
         $this->SendDebug('Send', $JSONData, 0);
@@ -222,6 +255,21 @@ class PlugwiseConfigurator extends IPSModuleStrict
             return false;
         }
         return $Result;
+    }
+
+    /**
+     * UpdateSummary
+     *
+     * Zeigt wie das Network die MAC des Sticks an, weil sie das Netzwerk eindeutig bezeichnet.
+     *
+     * @return void
+     */
+    private function UpdateSummary(): void
+    {
+        $StickMAC = $this->SendFunction(\Plugwise\NetworkFunction::GetStickMAC);
+        if (is_string($StickMAC) && ($StickMAC != '')) {
+            $this->SetSummary($StickMAC);
+        }
     }
 
     /**
@@ -270,11 +318,11 @@ class PlugwiseConfigurator extends IPSModuleStrict
      */
     private function GetNodes(): array|bool
     {
-        $CirclePlus = @$this->SendFunction('GetCirclePlusMAC');
+        $CirclePlus = @$this->SendFunction(\Plugwise\NetworkFunction::GetCirclePlusMAC);
         if ($CirclePlus === false) {
             return false;
         }
-        $Nodes = @$this->SendFunction('ListNodes');
+        $Nodes = @$this->SendFunction(\Plugwise\NetworkFunction::ListNodes);
         if ($Nodes === false) {
             return false;
         }

@@ -8,7 +8,7 @@ declare(strict_types=1);
  * @author        Michael Tröger <nall4chan@gmail.com>
  * @copyright     2017-2026 Michael Tröger
  * @license       Custom Non-Commercial Share-Alike License (see LICENSE)
- * @version       2.10
+ * @version       2.11
  *
  */
 require_once __DIR__ . '/../libs/Plugwise.php';  // diverse Klassen
@@ -23,7 +23,7 @@ eval('declare(strict_types=1);namespace PlugwiseNetwork {?>' . file_get_contents
  * @author        Michael Tröger <nall4chan@gmail.com>
  * @copyright     2017-2026 Michael Tröger
  * @license       Custom Non-Commercial Share-Alike License (see LICENSE)
- * @version       2.10
+ * @version       2.11
  * @property int $ParentID Die InstanzeID des IO-Parent
  * @property int $FrameID
  * @property int $LastFrameID
@@ -34,6 +34,8 @@ eval('declare(strict_types=1);namespace PlugwiseNetwork {?>' . file_get_contents
  * @property string $NetworkID
  * @property array $NewNodes
  * @property array $Nodes
+ * @property array $Devices Angemeldete Geräte-Instanzen (InstanzID => MAC)
+ * @property bool $RestartNetwork Während eines laufenden Starts wurde ein weiterer Start angefordert
  * @property int $SearchIndex
  * @property int $SearchErrors Anzahl der aufeinanderfolgenden Fehlversuche beim Suchen der Nodes
  * @property int $NetworkState
@@ -43,7 +45,7 @@ eval('declare(strict_types=1);namespace PlugwiseNetwork {?>' . file_get_contents
  * @method void SetValueBoolean(string $Ident, bool $value)
  * @method void SetValueInteger(string $Ident, int $value)
  * @method void SetValueString(string $Ident, string $value)
- * @method int RegisterParent()
+ * @method int IORegisterParent()
  * @method bool IORequestAction(string $Ident, mixed $Value)
  * @method void IOMessageSink(int $TimeStamp, int $SenderID, int $Message, array $Data)
  */
@@ -57,6 +59,7 @@ class PlugwiseNetwork extends IPSModuleStrict
         \Plugwise\InstanceStatus{
             \Plugwise\InstanceStatus::MessageSink as IOMessageSink;
             \Plugwise\InstanceStatus::RequestAction as IORequestAction;
+            \Plugwise\InstanceStatus::RegisterParent as IORegisterParent;
         }
     /** Anzahl der Fehlversuche in Folge, nach denen die Suche nach Nodes abgebrochen wird. */
     private const MaxSearchErrors = 3;
@@ -67,6 +70,9 @@ class PlugwiseNetwork extends IPSModuleStrict
     /** Abweichung in Sekunden, ab der die Uhr des Circle+ neu gesetzt wird. */
     private const MaxTimeDeviation = 60;
 
+    /** Verzögerung in Millisekunden, um mehrere Änderungen in einer Aktualisierung der Formulare zusammenzufassen. */
+    private const UpdateFormsDelay = 500;
+
     /**
      * Create
      *
@@ -75,7 +81,6 @@ class PlugwiseNetwork extends IPSModuleStrict
     public function Create(): void
     {
         parent::Create();
-        $this->ParentID = 0;
         $this->ParentID = 0;
         $this->FrameID = 0;
         $this->LastFrameID = 0;
@@ -86,16 +91,16 @@ class PlugwiseNetwork extends IPSModuleStrict
         $this->NetworkID = '';
         $this->NewNodes = [];
         $this->Nodes = [];
+        $this->Devices = [];
+        $this->RestartNetwork = false;
         $this->SearchIndex = 0;
         $this->SearchErrors = 0;
-        $this->NetworkState = \Plugwise\NetworkState::Online;
+        $this->NetworkState = \Plugwise\NetworkState::StickNotFound;
         $this->DisableNetworkJoiningTime = 0;
         $this->RegisterTimer(Plugwise\Network\Timer::SearchNodes, 0, 'IPS_RequestAction($_IPS[\'TARGET\'], \'SearchNodes\', \'\');');
         $this->RegisterTimer(Plugwise\Network\Timer::DisableNetworkJoining, 0, 'IPS_RequestAction($_IPS[\'TARGET\'], \'DisableNetworkJoining\', \'\');');
         $this->RegisterTimer(Plugwise\Network\Timer::SyncTime, 0, 'IPS_RequestAction($_IPS[\'TARGET\'], \'SyncTime\', \'\');');
-        if (IPS_GetKernelRunlevel() != KR_READY) {
-            $this->RegisterMessage(0, IPS_KERNELSTARTED);
-        }
+        $this->RegisterTimer(Plugwise\Network\Timer::UpdateForms, 0, 'IPS_RequestAction($_IPS[\'TARGET\'], \'UpdateForms\', \'\');');
     }
 
     /**
@@ -108,6 +113,8 @@ class PlugwiseNetwork extends IPSModuleStrict
         $this->SetStatus(IS_INACTIVE);
         $this->RegisterMessage($this->InstanceID, FM_CONNECT);
         $this->RegisterMessage($this->InstanceID, FM_DISCONNECT);
+        $this->RegisterMessage($this->InstanceID, FM_CHILDREMOVED);
+        $this->RegisterMessage(0, IPS_KERNELSTARTED);
         $this->ReplyData = [];
         $this->BufferIN = '';
         $this->CirclePlusMAC = '';
@@ -115,6 +122,7 @@ class PlugwiseNetwork extends IPSModuleStrict
         $this->NetworkID = '';
         $this->NewNodes = [];
         $this->Nodes = [];
+        $this->Devices = [];
         $this->FrameID = 0;
         $this->LastFrameID = 0;
         $this->ParentID = 0;
@@ -161,13 +169,13 @@ class PlugwiseNetwork extends IPSModuleStrict
                 'TEMPLATE'        => VARIABLE_TEMPLATE_DATE
             ]
         );
+        // Beim Start von Symcon holt MessageSink den Rest mit IPS_KERNELSTARTED nach.
         if (IPS_GetKernelRunlevel() != KR_READY) {
             return;
         }
+        $this->UpdateSummary();
         if ($this->HasActiveParent()) {
             $this->StartNetwork();
-        } else {
-            $this->SetStatus(IS_INACTIVE);
         }
     }
 
@@ -182,7 +190,8 @@ class PlugwiseNetwork extends IPSModuleStrict
             [
                 'type'     => 'require',
                 'moduleIDs'=> [
-                    \Plugwise\GUID::SerialPort
+                    \Plugwise\GUID::SerialPort,
+                    \Plugwise\GUID::ClientSocket
                 ]
             ]
         );
@@ -199,11 +208,36 @@ class PlugwiseNetwork extends IPSModuleStrict
      */
     public function MessageSink(int $TimeStamp, int $SenderID, int $Message, array $Data): void
     {
-        $this->IOMessageSink($TimeStamp, $SenderID, $Message, $Data);
+        if ($Message == IPS_KERNELSTARTED) {
+            $this->KernelReady();
+            return;
+        }
+        // Vor KR_READY sind die Instanzen der Parents noch nicht nutzbar.
+        if (IPS_GetKernelRunlevel() != KR_READY) {
+            return;
+        }
         switch ($Message) {
-            case IPS_KERNELSTARTED:
-                $this->KernelReady();
+            case FM_CHILDREMOVED:
+                $this->RemoveMissingDevices();
+                return;
+            case IM_CHANGESETTINGS:
+                if ($SenderID == $this->ParentID) {
+                    $this->UpdateSummary();
+                }
+                return;
+            case FM_DISCONNECT:
+                $this->StickMAC = '';
+                $this->ConnectionLost();
                 break;
+            case IM_CHANGESTATUS:
+                if (($SenderID == $this->ParentID) && ($Data[0] != IS_ACTIVE)) {
+                    $this->ConnectionLost();
+                }
+                break;
+        }
+        $this->IOMessageSink($TimeStamp, $SenderID, $Message, $Data);
+        if (($Message == FM_CONNECT) || ($Message == FM_DISCONNECT)) {
+            $this->UpdateSummary();
         }
     }
 
@@ -225,6 +259,9 @@ class PlugwiseNetwork extends IPSModuleStrict
                 break;
             case 'SyncTime':
                 $this->CheckNetworkTime();
+                break;
+            case 'UpdateForms':
+                $this->UpdateForms();
                 break;
             case 'DisableNetworkJoining':
                 if ($this->DisableNetworkJoiningTime > time()) {
@@ -266,18 +303,7 @@ class PlugwiseNetwork extends IPSModuleStrict
             $this->SetFormProperty($Form, 'RemoveNodePopup', 'enabled', false);
         }
 
-        $Nodes = $this->Nodes;
-        $Items = [];
-        $InstanceIDListe = $this->GetInstanceList(\Plugwise\GUID::Node);
-        foreach ($Nodes as $Node) {
-            $InstanceID = array_search($Node, $InstanceIDListe);
-            $Items[] = [
-                'NodeMAC' => $Node,
-                // Lesezugriff auf fremde Instanzen nur für die Namensanzeige, es gibt dafür keine IPSModule-Methode.
-                'name'    => $InstanceID === false ? $this->Translate('Not configured in Symcon') : IPS_GetName($InstanceID)
-            ];
-        }
-        $this->SetFormProperty($Form, 'Nodes', 'values', $Items);
+        $this->SetFormProperty($Form, 'Nodes', 'values', $this->GetNodeValues());
         return json_encode($Form);
     }
 
@@ -288,7 +314,11 @@ class PlugwiseNetwork extends IPSModuleStrict
      */
     public function GetConfigurationForParent(): string
     {
-        // GetCompatibleParents erlaubt nur den Serial Port als Parent.
+        $ParentID = IPS_GetInstance($this->InstanceID)['ConnectionID'];
+        if (($ParentID == 0) || (IPS_GetInstance($ParentID)['ModuleInfo']['ModuleID'] != \Plugwise\GUID::SerialPort)) {
+            // Client Socket: Die Schnittstelle stellt der Nutzer am Wandler (z.B. ser2net) ein.
+            return '{}';
+        }
         $Config['StopBits'] = '1';
         $Config['BaudRate'] = '115200';
         $Config['Parity'] = 'None';
@@ -425,6 +455,7 @@ class PlugwiseNetwork extends IPSModuleStrict
             $Nodes[] = $NodeMAC;
         }
         $this->Nodes = $Nodes;
+        $this->NodesChanged();
         return true;
     }
 
@@ -469,6 +500,8 @@ class PlugwiseNetwork extends IPSModuleStrict
             return false;
         }
         if (substr($Result->Data, -2) == \Plugwise\SwitchState::On) {
+            // Der Circle+ kennt den Node nicht mehr, auch wenn der Node den folgenden Reset nicht mehr beantwortet.
+            $this->RemoveNode($NodeMAC);
             return $this->ResetNode($NodeMAC);
         }
         return false;
@@ -498,12 +531,7 @@ class PlugwiseNetwork extends IPSModuleStrict
             return false;
         }
         if (substr($Result->Data, 0, 4) == \Plugwise\AckMsg::DISCONNECTED) {
-            $Nodes = $this->Nodes;
-            $Index = array_search($NodeMAC, $Nodes);
-            if ($Index !== false) {
-                unset($Nodes[$Index]);
-                $this->Nodes = $Nodes;
-            }
+            $this->RemoveNode($NodeMAC);
             return true;
         }
         return false;
@@ -547,22 +575,28 @@ class PlugwiseNetwork extends IPSModuleStrict
             $this->SendDebug('Forward from Child', 'Invalid data', 0);
             return serialize(false);
         }
-        if ($Data->DataID == '{E7DA1628-D62B-47BF-A834-E5556DD110E7}') {
+        $Function = isset($Data->Function) ? hex2bin((string) $Data->Function) : false;
+        if ($Data->DataID == \Plugwise\DataFlow::DeviceToNetwork) {
+            if ($Function === \Plugwise\NetworkFunction::RegisterDevice) {
+                $this->RegisterDevice((int) $Data->InstanceID, (string) hex2bin((string) $Data->NodeMAC));
+                return serialize(true);
+            }
             $PlugwiseData = new \Plugwise\Frame($Data, $this->CirclePlusMAC);
             $ret = $this->Send($PlugwiseData);
             //if ($ret !== false) {
             return serialize($ret);
             //}
             //return serialize(false);
-        } elseif ($Data->DataID == '{53FBE996-B1E9-45C2-B8DB-5BD6E5E3F94C}') {
+        } elseif ($Data->DataID == \Plugwise\DataFlow::ConfiguratorToNetwork) {
             if ($this->NetworkState < \Plugwise\NetworkState::Online) {
                 return serialize(false);
             }
-            $Function = isset($Data->Function) ? hex2bin((string) $Data->Function) : false;
             switch ($Function) {
-                case 'GetCirclePlusMAC':
+                case \Plugwise\NetworkFunction::GetCirclePlusMAC:
                     return serialize($this->CirclePlusMAC);
-                case 'ListNodes':
+                case \Plugwise\NetworkFunction::GetStickMAC:
+                    return serialize($this->StickMAC);
+                case \Plugwise\NetworkFunction::ListNodes:
                     return serialize($this->Nodes);
             }
         }
@@ -619,11 +653,34 @@ class PlugwiseNetwork extends IPSModuleStrict
      */
     protected function KernelReady(): void
     {
-        $this->UnregisterMessage(0, IPS_KERNELSTARTED);
         $this->RegisterParent();
+        $this->UpdateSummary();
         if ($this->HasActiveParent()) {
-            $this->StartNetwork();
+            // Entkoppelt, weil Symcon diese Meldung synchron verarbeitet. Ist der IO noch nicht aktiv, folgt später IM_CHANGESTATUS.
+            IPS_RunScriptText('IPS_RequestAction(' . $this->InstanceID . ',"IOChangeState",' . IS_ACTIVE . ');');
         }
+    }
+
+    /**
+     * RegisterParent
+     *
+     * Beobachtet zusätzlich zum Status auch die Einstellungen des IO, weil die Zusammenfassung seine Schnittstelle zeigen kann.
+     *
+     * @return int ID des Parent.
+     */
+    protected function RegisterParent(): int
+    {
+        $OldParentID = $this->ParentID;
+        $ParentID = $this->IORegisterParent();
+        if ($ParentID != $OldParentID) {
+            if ($OldParentID > 0) {
+                $this->UnregisterMessage($OldParentID, IM_CHANGESETTINGS);
+            }
+            if ($ParentID > 0) {
+                $this->RegisterMessage($ParentID, IM_CHANGESETTINGS);
+            }
+        }
+        return $ParentID;
     }
 
     /**
@@ -636,20 +693,18 @@ class PlugwiseNetwork extends IPSModuleStrict
      */
     protected function IOChangeState(int $State): void
     {
-        $this->Nodes = [];
-        $this->SearchIndex = 0;
         $this->SendDebug('IOChangeState', $State, 0);
+        // Mehrere Statuswechsel laufen in eigenen Threads und können sich überholen, daher zählt der aktuelle Zustand.
+        if ($this->HasActiveParent()) {
+            $this->StartNetwork();
+            return;
+        }
+        $this->ConnectionLost();
+        $this->SetTimerInterval(Plugwise\Network\Timer::SyncTime, 0);
         $this->SetValueBoolean('ScanNetwork', false);
         $this->SetValueBoolean('JoiningActive', false);
         $this->SetValueString('NetworkID', $this->Translate('no network'));
-        $this->NetworkState = \Plugwise\NetworkState::StickNotFound;
-        if ($State == IS_ACTIVE) {
-            $this->StartNetwork();
-        } else {
-            $this->SetTimerInterval(Plugwise\Network\Timer::SearchNodes, 0);
-            $this->SetTimerInterval(Plugwise\Network\Timer::SyncTime, 0);
-            $this->SetStatus(IS_INACTIVE);
-        }
+        $this->SetStatus(IS_INACTIVE);
     }
 
     /**
@@ -683,6 +738,7 @@ class PlugwiseNetwork extends IPSModuleStrict
                 if ($Index === false) {
                     $Nodes[] = $PlugwiseData->NodeMAC;
                     $this->Nodes = $Nodes;
+                    $this->NodesChanged();
                 }
                 $NewNodes = $this->NewNodes;
                 $Index = array_search($PlugwiseData->NodeMAC, $NewNodes);
@@ -690,7 +746,8 @@ class PlugwiseNetwork extends IPSModuleStrict
                     unset($NewNodes[$Index]);
                     $this->NewNodes = $NewNodes;
                 }
-                $this->EnableNetworkJoining(false);
+                // Entkoppelt, weil der Stick hier aus dem Datenempfang heraus nicht antworten könnte (Zeitüberschreitung).
+                IPS_RunScriptText('IPS_RequestAction(' . $this->InstanceID . ',"JoiningActive",false);');
                 break;
             default:
                 $this->SendDataToChildren($PlugwiseData->ToJSONStringForDevices());
@@ -766,29 +823,162 @@ class PlugwiseNetwork extends IPSModuleStrict
     }
 
     /**
-     * GetInstanceList
+     * GetNodeValues
      *
-     * @param  string $GUID
+     * Die Nodes des Netzwerkes für die Liste im Formular. Die Zuordnung zu den Instanzen stammt aus deren Anmeldung,
+     * damit das Network keine Geräte-Instanzen lesen muss, die gerade auf eine Antwort von ihm warten.
+     *
      * @return array
      */
-    private function GetInstanceList(string $GUID): array
+    private function GetNodeValues(): array
     {
-        $InstanceIDList = array_flip(array_values(IPS_GetInstanceListByModuleID($GUID)));
-        array_walk($InstanceIDList, [$this, 'GetConfigParam'], \Plugwise\Node\Property::NodeMAC);
-        return $InstanceIDList;
+        $Devices = $this->Devices;
+        $Values = [];
+        foreach ($this->Nodes as $NodeMAC) {
+            $InstanceID = array_search($NodeMAC, $Devices, true);
+            $Values[] = [
+                'NodeMAC' => $NodeMAC,
+                'name'    => (($InstanceID === false) || !IPS_InstanceExists($InstanceID)) ? $this->Translate('Not configured in Symcon') : IPS_GetName($InstanceID)
+            ];
+        }
+        return $Values;
     }
 
     /**
-     * GetConfigParam
+     * RegisterDevice
      *
-     * @param  mixed $item1
+     * Merkt sich die MAC einer Geräte-Instanz.
+     *
      * @param  int $InstanceID
-     * @param  string $ConfigParam
+     * @param  string $NodeMAC
      * @return void
      */
-    private function GetConfigParam(mixed &$item1, int $InstanceID, string $ConfigParam): void
+    private function RegisterDevice(int $InstanceID, string $NodeMAC): void
     {
-        $item1 = IPS_GetProperty($InstanceID, $ConfigParam);
+        if (!$this->lock('Devices')) {
+            $this->SendDebug('RegisterDevice', 'Devices is locked', 0);
+            return;
+        }
+        try {
+            $Devices = $this->Devices;
+            if (($Devices[$InstanceID] ?? null) === $NodeMAC) {
+                return;
+            }
+            $Devices[$InstanceID] = $NodeMAC;
+            $this->Devices = $Devices;
+        } finally {
+            $this->unlock('Devices');
+        }
+        $this->NodesChanged();
+    }
+
+    /**
+     * RemoveMissingDevices
+     *
+     * Entfernt gelöschte oder getrennte Geräte-Instanzen aus der Zuordnung.
+     *
+     * @return void
+     */
+    private function RemoveMissingDevices(): void
+    {
+        if ($this->lock('Devices')) {
+            try {
+                $this->Devices = array_filter(
+                    $this->Devices,
+                    fn (int $InstanceID) => IPS_InstanceExists($InstanceID) && (IPS_GetInstance($InstanceID)['ConnectionID'] == $this->InstanceID),
+                    ARRAY_FILTER_USE_KEY
+                );
+            } finally {
+                $this->unlock('Devices');
+            }
+        }
+        $this->NodesChanged();
+    }
+
+    /**
+     * RemoveNode
+     *
+     * Entfernt einen Node aus der Liste der Nodes des Netzwerkes.
+     *
+     * @param  string $NodeMAC
+     * @return void
+     */
+    private function RemoveNode(string $NodeMAC): void
+    {
+        $Nodes = $this->Nodes;
+        $Index = array_search($NodeMAC, $Nodes);
+        if ($Index !== false) {
+            unset($Nodes[$Index]);
+            $this->Nodes = $Nodes;
+            $this->NodesChanged();
+        }
+    }
+
+    /**
+     * NodesChanged
+     *
+     * Aktualisiert die Formulare zeitversetzt in einem eigenen Thread. So werden mehrere Änderungen zusammengefasst,
+     * und der Configurator wird nicht aufgerufen, während eine Geräte-Instanz noch auf das Network wartet.
+     *
+     * @return void
+     */
+    private function NodesChanged(): void
+    {
+        $this->SetTimerInterval(\Plugwise\Network\Timer::UpdateForms, self::UpdateFormsDelay);
+    }
+
+    /**
+     * UpdateForms
+     *
+     * Aktualisiert die Liste im eigenen Formular und informiert den Configurator.
+     *
+     * @return void
+     */
+    private function UpdateForms(): void
+    {
+        $this->SetTimerInterval(\Plugwise\Network\Timer::UpdateForms, 0);
+        $this->UpdateFormField('Nodes', 'values', json_encode($this->GetNodeValues()));
+        $this->SendDataToChildren(json_encode(['DataID' => \Plugwise\DataFlow::NetworkToConfigurator]));
+    }
+
+    /**
+     * UpdateSummary
+     *
+     * Zeigt die MAC des Sticks. Solange sie nicht bekannt ist, die Schnittstelle des IO.
+     *
+     * @return void
+     */
+    private function UpdateSummary(): void
+    {
+        $Summary = $this->StickMAC;
+        if (($Summary == '') && ($this->ParentID > 0)) {
+            // Lesezugriff auf den IO nur für die Anzeige. Während eines Modul-Reloads ist er eventuell kurz nicht lesbar.
+            switch (IPS_GetInstance($this->ParentID)['ModuleInfo']['ModuleID']) {
+                case \Plugwise\GUID::SerialPort:
+                    $Summary = (string) @IPS_GetProperty($this->ParentID, 'Port');
+                    break;
+                case \Plugwise\GUID::ClientSocket:
+                    $Host = (string) @IPS_GetProperty($this->ParentID, 'Host');
+                    $Summary = ($Host == '') ? '' : $Host . ':' . @IPS_GetProperty($this->ParentID, 'Port');
+                    break;
+            }
+        }
+        $this->SetSummary($Summary);
+    }
+
+    /**
+     * ConnectionLost
+     *
+     * Verwirft den Zustand des Netzwerkes, wenn der IO nicht mehr verbunden ist. Der nächste Statuswechsel startet es neu.
+     *
+     * @return void
+     */
+    private function ConnectionLost(): void
+    {
+        $this->SetTimerInterval(Plugwise\Network\Timer::SearchNodes, 0);
+        $this->NetworkState = \Plugwise\NetworkState::StickNotFound;
+        $this->Nodes = [];
+        $this->SearchIndex = 0;
     }
 
     /**
@@ -860,6 +1050,7 @@ class PlugwiseNetwork extends IPSModuleStrict
             if ($this->GetStatus() != IS_ACTIVE) {
                 $this->SetStatus(IS_ACTIVE);
             }
+            $this->NodesChanged();
         }
         return true;
     }
@@ -931,52 +1122,64 @@ class PlugwiseNetwork extends IPSModuleStrict
     /**
      * StartNetwork
      *
+     * Startet das Netzwerk, wenn es nicht schon läuft. Nach dem Start von Symcon und beim Übernehmen der Einstellungen
+     * treffen mehrere Auslöser fast gleichzeitig ein, es darf aber nur ein Start laufen.
+     *
      * @return void
      */
     private function StartNetwork(): void
     {
-        $this->LogMessage($this->Translate('Starting Plugwise network'), KL_NOTIFY);
-        $this->SendDebug('StartNetwork', \Plugwise\NetworkState::ToString($this->NetworkState), 0);
-        $this->SetTimerInterval(Plugwise\Network\Timer::SyncTime, 0);
-
-        switch ($this->NetworkState) {
-            case \Plugwise\NetworkState::CirclePlusMissing:
-                $this->SetValueBoolean('JoiningActive', false);
-                break;
-            default:
-            case \Plugwise\NetworkState::SearchingNodes:
-                $this->NetworkState = \Plugwise\NetworkState::StickNotFound;
-                $this->SetTimerInterval(Plugwise\Network\Timer::SearchNodes, 0);
-                // SearchingNodes disables Timer and continue with InitStick
-                // No break. Add additional comment above this line if intentional
-            case \Plugwise\NetworkState::CirclePlusOffline:
-            case \Plugwise\NetworkState::StickNotFound:
-            case \Plugwise\NetworkState::Online:
-                $this->SetValueBoolean('JoiningActive', false);
-                if (!$this->InitStick()) {
-                    $this->SetStatus(IS_EBASE + 2 + $this->NetworkState);
-                    $this->SendDebug('NewNetworkState', \Plugwise\NetworkState::ToString($this->NetworkState), 0);
-                    return;
-                }
-                if (!$this->VerifyCirclePlus()) {
-                    $this->SetStatus(IS_EBASE + 2 + $this->NetworkState);
-                    $this->SendDebug('NewNetworkState', \Plugwise\NetworkState::ToString($this->NetworkState), 0);
-                    return;
-                }
-                $this->NetworkState = \Plugwise\NetworkState::Online;
-                $this->SendDebug('NewNetworkState', \Plugwise\NetworkState::ToString($this->NetworkState), 0);
-                $this->GetStickHardwareInfo();
-                $this->SetNetworkTime();
-                // Der Circle+ verliert seine Uhr, wenn er ohne Strom war. Daher regelmäßig prüfen.
-                $this->SetTimerInterval(Plugwise\Network\Timer::SyncTime, self::SyncTimeInterval * 1000);
-                $this->LogMessage($this->Translate('Plugwise network is up an running'), KL_NOTIFY);
-                $this->NewNodes = [];
-                $this->SearchNodes();
-                break;
-            case \Plugwise\NetworkState::ParingCirclePlus:
-            case \Plugwise\NetworkState::SearchingCirclePlus:
-                break;
+        if (!$this->lock('StartNetwork')) {
+            $this->SendDebug('StartNetwork', 'already in progress', 0);
+            $this->RestartNetwork = true;
+            return;
         }
+        try {
+            do {
+                $this->RestartNetwork = false;
+                if ($this->NetworkState >= \Plugwise\NetworkState::SearchingNodes) {
+                    $this->SendDebug('StartNetwork', 'already running', 0);
+                    break;
+                }
+                $this->InitNetwork();
+            } while ($this->RestartNetwork && $this->HasActiveParent());
+        } finally {
+            $this->unlock('StartNetwork');
+        }
+    }
+
+    /**
+     * InitNetwork
+     *
+     * Initialisiert Stick und Circle+ und beginnt die Suche nach den Nodes.
+     *
+     * @return void
+     */
+    private function InitNetwork(): void
+    {
+        $this->LogMessage($this->Translate('Starting Plugwise network'), KL_NOTIFY);
+        $this->SetTimerInterval(Plugwise\Network\Timer::SyncTime, 0);
+        $this->SetTimerInterval(Plugwise\Network\Timer::SearchNodes, 0);
+        $this->Nodes = [];
+        $this->NewNodes = [];
+        $this->SearchIndex = 0;
+        $this->SearchErrors = 0;
+        $this->NetworkState = \Plugwise\NetworkState::StickNotFound;
+        $this->SetValueBoolean('ScanNetwork', false);
+        $this->SetValueBoolean('JoiningActive', false);
+        if (!$this->InitStick() || !$this->VerifyCirclePlus()) {
+            $this->SetStatus(IS_EBASE + 2 + $this->NetworkState);
+            $this->SendDebug('NewNetworkState', \Plugwise\NetworkState::ToString($this->NetworkState), 0);
+            return;
+        }
+        $this->NetworkState = \Plugwise\NetworkState::Online;
+        $this->SendDebug('NewNetworkState', \Plugwise\NetworkState::ToString($this->NetworkState), 0);
+        $this->GetStickHardwareInfo();
+        $this->SetNetworkTime();
+        // Der Circle+ verliert seine Uhr, wenn er ohne Strom war. Daher regelmäßig prüfen.
+        $this->SetTimerInterval(Plugwise\Network\Timer::SyncTime, self::SyncTimeInterval * 1000);
+        $this->LogMessage($this->Translate('Plugwise network is up an running'), KL_NOTIFY);
+        $this->SearchNodes();
     }
 
     /**
@@ -992,7 +1195,7 @@ class PlugwiseNetwork extends IPSModuleStrict
         $Result = $this->Send($PlugwiseData);
         if ($Result === false) {
             $this->StickMAC = '';
-            $this->SetSummary($this->Translate('no Stick'));
+            $this->UpdateSummary();
             $this->NetworkID = '';
             $this->SetValueString('NetworkID', $this->Translate('no network'));
             $this->NetworkState = \Plugwise\NetworkState::StickNotFound;
@@ -1001,7 +1204,7 @@ class PlugwiseNetwork extends IPSModuleStrict
             return false;
         }
         $this->StickMAC = $Result->NodeMAC;
-        $this->SetSummary($Result->NodeMAC);
+        $this->UpdateSummary();
         if (substr($Result->Data, 2, 2) == '00') {
             $this->NetworkID = '';
             $this->SetValueString('NetworkID', $this->Translate('no network'));

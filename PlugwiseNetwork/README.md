@@ -26,7 +26,7 @@ Splitter Instanz in Symcon.
 
 ## 1. Funktionsumfang
 
-- Kommunikation mit dem USB-Stick.  
+- Kommunikation mit dem USB-Stick über einen Serial Port oder einen Client Socket (z.B. ser2net).  
 - An- und ab lernen von Geräten im Plugwise-Netzwerk.  
 
 ## 2. Voraussetzungen
@@ -50,6 +50,11 @@ Bei der manuellen Einrichtung ist die Instanz im Dialog `Instanz hinzufügen` un
 ![Konfigurationsseite](imgs/conf1.png)  
 
 Der Splitter hat keine einstellbaren Parameter.  
+
+Als I/O-Instanz wird ein [Serial Port](https://www.symcon.de/de/service/dokumentation/modulreferenz/io/serialport/) oder ein [Client Socket](https://www.symcon.de/de/service/dokumentation/modulreferenz/io/clientsocket/) verwendet. Sie muss vom Anwender geöffnet werden.  
+
+- **Serial Port:** Der Stick steckt direkt am Symcon-Rechner. Die Übertragungsparameter gibt der Splitter vor.  
+- **Client Socket:** Der Stick steckt an einem anderen Rechner und wird dort über das Netzwerk bereitgestellt, z.B. mit ser2net. Die Schnittstelle ist dort auf 115200 Baud, 8 Datenbits, keine Parität und 1 Stoppbit (8N1) einzustellen, die Daten müssen unverändert (raw) übertragen werden. Es darf nur ein System gleichzeitig mit dem Stick verbunden sein.  
 
 Über die Schaltflächen im Aktionsbereich können neue Geräte zum Netzwerk hinzugefügt, oder auch vorhandene Geräte aus dem Netzwerk entfernt werden.
 
@@ -178,7 +183,7 @@ Es werden keine Instanz spezifischen Aktionen angeboten.
 
 ### 2. Spenden
 
-Die Library ist für die nicht kommerzielle Nutzung kostenlos, Schenkungen als Unterstützung für den Autor werden hier akzeptiert:  
+Schenkungen als Unterstützung für den Autor werden hier akzeptiert:  
 
  PayPal:  
 [![PayPal.Me](https://img.shields.io/badge/PayPal-Me-lightblue.svg)](https://paypal.me/Nall4chan)  

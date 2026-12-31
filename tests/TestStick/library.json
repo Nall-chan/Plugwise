@@ -1,0 +1,12 @@
+{
+    "id": "{3C0B7F0E-52A6-4B0B-9C59-0E4B5C1D7A21}",
+    "name": "Plugwise Test Stick",
+    "author": "Michael Tröger",
+    "url": "https://github.com/Nall-chan/Plugwise",
+    "compatibility": {
+        "version": "8.1"
+    },
+    "version": "1.0",
+    "build": 1,
+    "date": 0
+}

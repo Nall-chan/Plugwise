@@ -7,7 +7,7 @@ declare(strict_types=1);
  * @author        Michael Tröger <nall4chan@gmail.com>
  * @copyright     2017-2026 Michael Tröger
  * @license       Custom Non-Commercial Share-Alike License (see LICENSE)
- * @version       2.10
+ * @version       2.11
  *
  */
 
@@ -49,6 +49,7 @@ namespace Plugwise\Network{
         public const SearchNodes = 'SearchNodes';
         public const DisableNetworkJoining = 'DisableNetworkJoining';
         public const SyncTime = 'SyncTime';
+        public const UpdateForms = 'UpdateForms';
     }
 }
 
@@ -56,8 +57,31 @@ namespace Plugwise{
     class GUID
     {
         public const SerialPort = '{6DC3D946-0D31-450F-A8C6-C42DB8D7D4F1}';
+        public const ClientSocket = '{3CFF0FD9-E306-41DB-9B5A-9D06D38576C3}';
         public const Network = '{7C20491F-F145-4F1C-A69C-AAE1F60F5BD5}';
         public const Node = '{5FD73328-68F3-4047-B678-E385C2E31962}';
+    }
+
+    /**
+     * GUIDs des Datenflusses zwischen Network, Device und Configurator.
+     */
+    class DataFlow
+    {
+        public const DeviceToNetwork = '{E7DA1628-D62B-47BF-A834-E5556DD110E7}';
+        public const NetworkToDevice = '{CD59EBB4-B313-4ACA-A503-E646CFE0B6FD}';
+        public const ConfiguratorToNetwork = '{53FBE996-B1E9-45C2-B8DB-5BD6E5E3F94C}';
+        public const NetworkToConfigurator = '{98E74F29-18C0-4867-9FDD-C2AB67E7FA2D}';
+    }
+
+    /**
+     * Funktionen, die Device und Configurator beim Network aufrufen.
+     */
+    class NetworkFunction
+    {
+        public const RegisterDevice = 'RegisterDevice';
+        public const GetCirclePlusMAC = 'GetCirclePlusMAC';
+        public const GetStickMAC = 'GetStickMAC';
+        public const ListNodes = 'ListNodes';
     }
 
     /**
@@ -709,7 +733,7 @@ namespace Plugwise{
      * @author        Michael Tröger <nall4chan@gmail.com>
      * @copyright     2017-2026 Michael Tröger
      * @license       Custom Non-Commercial Share-Alike License (see LICENSE)
-     * @version       2.10
+     * @version       2.11
      *
      *
      * @property string $Command Kommando
@@ -1144,7 +1168,7 @@ namespace Plugwise{
          */
         public function ToJSONStringForSplitter(): string
         {
-            return json_encode(['DataID'  => '{E7DA1628-D62B-47BF-A834-E5556DD110E7}',
+            return json_encode(['DataID'  => DataFlow::DeviceToNetwork,
                 'Command'                 => bin2hex($this->Command),
                 'NodeMAC'                 => bin2hex($this->NodeMAC),
                 'Data'                    => bin2hex($this->Data)
@@ -1160,7 +1184,7 @@ namespace Plugwise{
          */
         public function ToJSONStringForDevices(): string
         {
-            return json_encode(['DataID'  => '{CD59EBB4-B313-4ACA-A503-E646CFE0B6FD}',
+            return json_encode(['DataID'  => DataFlow::NetworkToDevice,
                 'Command'                 => bin2hex($this->Command),
                 'NodeMAC'                 => bin2hex($this->NodeMAC),
                 'Data'                    => bin2hex($this->Data)

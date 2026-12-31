@@ -2,7 +2,7 @@
     "elements": [
         {
             "type": "Label",
-            "caption": "COM-Port need to be opened manually in the I/O instance!"
+            "caption": "The I/O instance (Serial Port or Client Socket) must be opened manually!"
         },
         {
             "type": "OpenObjectButton",

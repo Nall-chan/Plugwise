@@ -1,0 +1,16 @@
+{
+    "id": "{B8D3A6A2-0C0A-4C55-8C4E-7A1D93E5F612}",
+    "name": "Plugwise Test Stick",
+    "type": 1,
+    "vendor": "Plugwise",
+    "aliases": [],
+    "parentRequirements": [],
+    "childRequirements": [
+        "{018EF6B5-AB94-40C6-AA53-46943E824ACF}"
+    ],
+    "implemented": [
+        "{79827379-F36E-4ADA-8A95-5F8D1DC92FA9}"
+    ],
+    "prefix": "PLUGWISETEST",
+    "url": ""
+}

@@ -7,7 +7,7 @@ declare(strict_types=1);
  * @author        Michael Tröger <nall4chan@gmail.com>
  * @copyright     2017-2026 Michael Tröger
  * @license       Custom Non-Commercial Share-Alike License (see LICENSE)
- * @version       2.10
+ * @version       2.11
  */
 require_once __DIR__ . '/../libs/Plugwise.php';  // diverse Klassen
 eval('declare(strict_types=1);namespace PlugwiseDevice {?>' . file_get_contents(__DIR__ . '/../libs/helper/VariableHelper.php') . '}');
@@ -19,7 +19,7 @@ eval('declare(strict_types=1);namespace PlugwiseDevice {?>' . file_get_contents(
  * @author        Michael Tröger <nall4chan@gmail.com>
  * @copyright     2017-2026 Michael Tröger
  * @license       Custom Non-Commercial Share-Alike License (see LICENSE)
- * @version       2.10
+ * @version       2.11
  * @property int $ParentID Die InstanzeID des IO-Parent
  * @property int  $Type Typ des Gerätes
  * @property bool $isCalib
@@ -120,12 +120,9 @@ class PlugwiseDevice extends IPSModuleStrict
             $Filter = '.*"NodeMAC":"' . bin2hex($NodeMAC) . '".*';
         }
         $this->SetReceiveDataFilter($Filter);
+        $this->RegisterMessage(0, IPS_KERNELSTARTED);
         $this->RegisterMessage($this->InstanceID, FM_CONNECT);
         $this->RegisterMessage($this->InstanceID, FM_DISCONNECT);
-        if (IPS_GetKernelRunlevel() != KR_READY) {
-            return;
-        }
-        $this->RegisterParent();
         $this->RegisterVariableBoolean(
             'Reachable',
             $this->Translate('Reachable'),
@@ -164,11 +161,12 @@ class PlugwiseDevice extends IPSModuleStrict
         if (!$this->ReadPropertyBoolean(\Plugwise\Node\Property::ShowHumidity)) {
             $this->UnregisterVariable('Humidity');
         }
-        if ($NodeMAC != '' && $this->HasActiveParent()) {
-            $this->IOChangeState(IS_ACTIVE);
-        } else {
-            $this->IOChangeState(IS_INACTIVE);
+        // Beim Start von Symcon holt MessageSink den Rest mit IPS_KERNELSTARTED nach.
+        if (IPS_GetKernelRunlevel() != KR_READY) {
+            return;
         }
+        $this->RegisterParent();
+        $this->IOChangeState($this->HasActiveParent() ? IS_ACTIVE : IS_INACTIVE);
     }
 
     /**
@@ -182,6 +180,18 @@ class PlugwiseDevice extends IPSModuleStrict
      */
     public function MessageSink(int $TimeStamp, int $SenderID, int $Message, array $Data): void
     {
+        if ($Message == IPS_KERNELSTARTED) {
+            $this->RegisterParent();
+            if ($this->HasActiveParent()) {
+                // Entkoppelt, weil Symcon diese Meldung synchron verarbeitet. Ist der Parent noch nicht aktiv, folgt später IM_CHANGESTATUS.
+                IPS_RunScriptText('IPS_RequestAction(' . $this->InstanceID . ',"IOChangeState",' . IS_ACTIVE . ');');
+            }
+            return;
+        }
+        // Vor KR_READY sind die Instanzen der Parents noch nicht nutzbar.
+        if (IPS_GetKernelRunlevel() != KR_READY) {
+            return;
+        }
         $this->IOMessageSink($TimeStamp, $SenderID, $Message, $Data);
     }
 
@@ -571,8 +581,12 @@ class PlugwiseDevice extends IPSModuleStrict
     {
         $this->SetTimerInterval(\Plugwise\Node\Timer::RequestState, 0);
         $this->SetTimerInterval(\Plugwise\Node\Timer::SetTime, 0);
-        // Ohne MAC (z.B. per Skript angelegt) oder ohne aktiven Parent tut die Instanz nichts, der Status bleibt unverändert.
-        if (($State != IS_ACTIVE) || (trim($this->ReadPropertyString(\Plugwise\Node\Property::NodeMAC)) == '') || !$this->HasActiveParent()) {
+        // Ohne aktiven Parent oder ohne MAC (z.B. per Skript angelegt) tut die Instanz nichts, der Status bleibt unverändert.
+        if (($State != IS_ACTIVE) || !$this->HasActiveParent()) {
+            return;
+        }
+        $this->RegisterAtNetwork();
+        if (trim($this->ReadPropertyString(\Plugwise\Node\Property::NodeMAC)) == '') {
             return;
         }
         if ($this->RequestState()) {
@@ -586,6 +600,24 @@ class PlugwiseDevice extends IPSModuleStrict
             $this->SetTimerInterval(\Plugwise\Node\Timer::RequestState, $this->ReadPropertyInteger(\Plugwise\Node\Property::Interval) * 1000);
         }
         $this->SetTimerInterval(\Plugwise\Node\Timer::SetTime, 60 * 60 * 1000);
+    }
+
+    /**
+     * RegisterAtNetwork
+     *
+     * Meldet die Instanz mit ihrer MAC beim Network an. Es zeigt damit den Namen der Instanz in seiner Liste
+     * und aktualisiert die geöffneten Formulare.
+     *
+     * @return void
+     */
+    private function RegisterAtNetwork(): void
+    {
+        $this->SendDataToParent(json_encode([
+            'DataID'     => \Plugwise\DataFlow::DeviceToNetwork,
+            'Function'   => bin2hex(\Plugwise\NetworkFunction::RegisterDevice),
+            'InstanceID' => $this->InstanceID,
+            'NodeMAC'    => bin2hex(strtoupper(trim($this->ReadPropertyString(\Plugwise\Node\Property::NodeMAC))))
+        ]));
     }
 
     /**

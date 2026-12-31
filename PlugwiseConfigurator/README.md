@@ -49,7 +49,8 @@ Folgender Dialog wird mit weiter bestätigt.
 Der Name der erstellten Instanz [Plugwise-Netzwerk](../PlugwiseNetwork/) kann bei bedarf angepasst werden.  
 ![Instanz hinzufügen](imgs/add2.png)  
 
-Es wird eine neue Instanz vom Typ [Serial Port](https://www.symcon.de/de/service/dokumentation/modulreferenz/io/serialport/) benötigt.
+Es wird eine neue Instanz vom Typ [Serial Port](https://www.symcon.de/de/service/dokumentation/modulreferenz/io/serialport/) benötigt.  
+Ist der Stick über das Netzwerk angebunden (z.B. mit ser2net), wird stattdessen ein [Client Socket](https://www.symcon.de/de/service/dokumentation/modulreferenz/io/clientsocket/) verwendet, siehe [Plugwise-Netzwerk](../PlugwiseNetwork/README.md#4-einrichten-der-instanzen-in-ip-symcon).  
 ![Instanz hinzufügen](imgs/add3.png)  
 
 Im letzten Dialog wird jetzt der [Serial Port](https://www.symcon.de/de/service/dokumentation/modulreferenz/io/serialport/) konfiguriert.  
@@ -87,7 +88,7 @@ Der Konfigurator unterstützt keine Aktionen.
 
 ### 2. Spenden
 
-Die Library ist für die nicht kommerzielle Nutzung kostenlos, Schenkungen als Unterstützung für den Autor werden hier akzeptiert:  
+Schenkungen als Unterstützung für den Autor werden hier akzeptiert:  
 
  PayPal:  
 [![PayPal.Me](https://img.shields.io/badge/PayPal-Me-lightblue.svg)](https://paypal.me/Nall4chan)  
