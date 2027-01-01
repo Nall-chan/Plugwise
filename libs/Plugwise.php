@@ -7,7 +7,7 @@ declare(strict_types=1);
  * @author        Michael Tröger <nall4chan@gmail.com>
  * @copyright     2017-2026 Michael Tröger
  * @license       Custom Non-Commercial Share-Alike License (see LICENSE)
- * @version       2.11
+ * @version       2.12
  *
  */
 
@@ -16,6 +16,7 @@ namespace {
     eval('declare(strict_types=1);namespace Plugwise {?>' . file_get_contents(__DIR__ . '/helper/BufferHelper.php') . '}');
     eval('declare(strict_types=1);namespace Plugwise {?>' . file_get_contents(__DIR__ . '/helper/SemaphoreHelper.php') . '}');
     eval('declare(strict_types=1);namespace Plugwise {?>' . file_get_contents(__DIR__ . '/helper/ParentIOHelper.php') . '}');
+    eval('declare(strict_types=1);namespace Plugwise {?>' . file_get_contents(__DIR__ . '/helper/ReplicationHelper.php') . '}');
     eval('declare(strict_types=1);namespace Plugwise {?>' . file_get_contents(__DIR__ . '/helper/VariableProfileHelper.php') . '}');
 }
 
@@ -54,6 +55,15 @@ namespace Plugwise\Network{
 }
 
 namespace Plugwise{
+    /**
+     * Slave einer Replikation im StandBy.
+     */
+    class Replication
+    {
+        /** Instanzstatus StandBy. Die Kernel-Konstante IS_STANDBY gibt es nicht in jeder Symcon-Version. */
+        public const StatusStandby = 106;
+        public const StandbyMessage = 'This system is in standby, no request is sent.';
+    }
     class GUID
     {
         public const SerialPort = '{6DC3D946-0D31-450F-A8C6-C42DB8D7D4F1}';
@@ -733,7 +743,7 @@ namespace Plugwise{
      * @author        Michael Tröger <nall4chan@gmail.com>
      * @copyright     2017-2026 Michael Tröger
      * @license       Custom Non-Commercial Share-Alike License (see LICENSE)
-     * @version       2.11
+     * @version       2.12
      *
      *
      * @property string $Command Kommando
@@ -1602,7 +1612,12 @@ namespace Plugwise{
                 if (IPS_GetKernelRunlevel() == KR_READY) {
                     parent::SendDebug($Message, (string) $Data, $Format);
                 } else {
-                    $this->LogMessage($Message . ':' . (string) $Data, KL_DEBUG);
+                    // Vor KR_READY geht die Ausgabe in das Log, dort ist nur gültiges UTF-8 erlaubt.
+                    $Data = (string) $Data;
+                    if (($Format == 1) || !mb_check_encoding($Data, 'UTF-8')) {
+                        $Data = bin2hex($Data);
+                    }
+                    $this->LogMessage($Message . ':' . $Data, KL_DEBUG);
                 }
             }
             return true;

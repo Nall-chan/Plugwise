@@ -8,7 +8,7 @@ declare(strict_types=1);
  * @author        Michael Tröger <nall4chan@gmail.com>
  * @copyright     2017-2026 Michael Tröger
  * @license       Custom Non-Commercial Share-Alike License (see LICENSE)
- * @version       2.11
+ * @version       2.12
  *
  */
 require_once __DIR__ . '/../libs/Plugwise.php';  // diverse Klassen
@@ -23,7 +23,7 @@ eval('declare(strict_types=1);namespace PlugwiseNetwork {?>' . file_get_contents
  * @author        Michael Tröger <nall4chan@gmail.com>
  * @copyright     2017-2026 Michael Tröger
  * @license       Custom Non-Commercial Share-Alike License (see LICENSE)
- * @version       2.11
+ * @version       2.12
  * @property int $ParentID Die InstanzeID des IO-Parent
  * @property int $FrameID
  * @property int $LastFrameID
@@ -42,6 +42,7 @@ eval('declare(strict_types=1);namespace PlugwiseNetwork {?>' . file_get_contents
  * @property int $DisableNetworkJoiningTime
  * @method bool lock(string $ident)
  * @method void unlock(string $ident)
+ * @method bool IsReplicationStandby()
  * @method void SetValueBoolean(string $Ident, bool $value)
  * @method void SetValueInteger(string $Ident, int $value)
  * @method void SetValueString(string $Ident, string $value)
@@ -56,6 +57,7 @@ class PlugwiseNetwork extends IPSModuleStrict
         \Plugwise\FormHelper,
         \PlugwiseNetwork\VariableHelper,
         \Plugwise\Semaphore,
+        \Plugwise\ReplicationStandby,
         \Plugwise\InstanceStatus{
             \Plugwise\InstanceStatus::MessageSink as IOMessageSink;
             \Plugwise\InstanceStatus::RequestAction as IORequestAction;
@@ -110,7 +112,7 @@ class PlugwiseNetwork extends IPSModuleStrict
      */
     public function ApplyChanges(): void
     {
-        $this->SetStatus(IS_INACTIVE);
+        $this->SetStatus($this->IsReplicationStandby() ? \Plugwise\Replication::StatusStandby : IS_INACTIVE);
         $this->RegisterMessage($this->InstanceID, FM_CONNECT);
         $this->RegisterMessage($this->InstanceID, FM_DISCONNECT);
         $this->RegisterMessage($this->InstanceID, FM_CHILDREMOVED);
@@ -132,6 +134,12 @@ class PlugwiseNetwork extends IPSModuleStrict
         $this->DisableNetworkJoiningTime = 0;
         parent::ApplyChanges();
         $this->RegisterParent();
+        // Slave einer Replikation: nicht starten und keine Variablen ändern, die Daten kommen vom Master.
+        // Beim Befördern und Zurückstufen ruft Symcon ApplyChanges für Instanzen im Status 106 und 102 auf.
+        if ($this->IsReplicationStandby()) {
+            $this->EnterStandby();
+            return;
+        }
         $this->RegisterVariableString(
             'NetworkID',
             $this->Translate('Network ID'),
@@ -613,6 +621,9 @@ class PlugwiseNetwork extends IPSModuleStrict
      */
     public function ReceiveData(string $JSONString): string
     {
+        if ($this->IsReplicationStandby()) {
+            return '';
+        }
         $data = json_decode($JSONString);
         $Received = (is_object($data) && isset($data->Buffer)) ? hex2bin((string) $data->Buffer) : false;
         if ($Received === false) {
@@ -654,6 +665,10 @@ class PlugwiseNetwork extends IPSModuleStrict
     protected function KernelReady(): void
     {
         $this->RegisterParent();
+        if ($this->IsReplicationStandby()) {
+            $this->EnterStandby();
+            return;
+        }
         $this->UpdateSummary();
         if ($this->HasActiveParent()) {
             // Entkoppelt, weil Symcon diese Meldung synchron verarbeitet. Ist der IO noch nicht aktiv, folgt später IM_CHANGESTATUS.
@@ -694,6 +709,11 @@ class PlugwiseNetwork extends IPSModuleStrict
     protected function IOChangeState(int $State): void
     {
         $this->SendDebug('IOChangeState', $State, 0);
+        // Im Fehlerstatus erhält die Instanz beim Zurückstufen zum Slave kein ApplyChanges, der Statuswechsel des IO kommt immer an.
+        if ($this->IsReplicationStandby()) {
+            $this->EnterStandby();
+            return;
+        }
         // Mehrere Statuswechsel laufen in eigenen Threads und können sich überholen, daher zählt der aktuelle Zustand.
         if ($this->HasActiveParent()) {
             $this->StartNetwork();
@@ -770,6 +790,40 @@ class PlugwiseNetwork extends IPSModuleStrict
             $this->ReloadForm();
         }
         return parent::SetStatus($State);
+    }
+
+    /**
+     * SetValue
+     *
+     * Im StandBy einer Replikation kommen die Werte vom Master. Das gilt auch für Abläufe, die beim Zurückstufen noch aktiv sind.
+     *
+     * @param  string $Ident
+     * @param  mixed $Value
+     * @return bool
+     */
+    protected function SetValue(string $Ident, mixed $Value): bool
+    {
+        if ($this->IsReplicationStandby()) {
+            return false;
+        }
+        return parent::SetValue($Ident, $Value);
+    }
+
+    /**
+     * EnterStandby
+     *
+     * Hält das Netzwerk an, solange dieses System Slave einer Replikation ist.
+     *
+     * @return void
+     */
+    private function EnterStandby(): void
+    {
+        $this->SendDebug('Replication', 'standby, network is stopped', 0);
+        $this->ConnectionLost();
+        $this->DisableNetworkJoiningTime = 0;
+        $this->SetTimerInterval(\Plugwise\Network\Timer::DisableNetworkJoining, 0);
+        $this->SetTimerInterval(\Plugwise\Network\Timer::SyncTime, 0);
+        $this->SetStatus(\Plugwise\Replication::StatusStandby);
     }
 
     /**
@@ -989,6 +1043,9 @@ class PlugwiseNetwork extends IPSModuleStrict
     private function SearchNodes(): bool
     {
         $this->SetTimerInterval(Plugwise\Network\Timer::SearchNodes, 0);
+        if ($this->IsReplicationStandby()) {
+            return false;
+        }
         if ($this->NetworkState >= \Plugwise\NetworkState::Online) {
             $this->Nodes = [];
             $this->SearchIndex = 0;
@@ -1067,6 +1124,9 @@ class PlugwiseNetwork extends IPSModuleStrict
     {
         try {
             $LastFrameId = 'no frame';
+            if ($this->IsReplicationStandby()) {
+                throw new Exception($this->Translate(\Plugwise\Replication::StandbyMessage), E_USER_NOTICE);
+            }
             if (!$this->HasActiveParent()) {
                 throw new Exception($this->Translate('Instance has no active parent.'), E_USER_NOTICE);
             }
@@ -1168,6 +1228,11 @@ class PlugwiseNetwork extends IPSModuleStrict
         $this->SetValueBoolean('ScanNetwork', false);
         $this->SetValueBoolean('JoiningActive', false);
         if (!$this->InitStick() || !$this->VerifyCirclePlus()) {
+            if ($this->IsReplicationStandby()) {
+                // Während des Starts zum Slave zurückgestuft
+                $this->EnterStandby();
+                return;
+            }
             $this->SetStatus(IS_EBASE + 2 + $this->NetworkState);
             $this->SendDebug('NewNetworkState', \Plugwise\NetworkState::ToString($this->NetworkState), 0);
             return;

@@ -7,6 +7,20 @@ include_once __DIR__ . '/../libs/Plugwise.php';
 
 use PHPUnit\Framework\TestCase;
 
+// Die Stubs kennen die Funktionen der Replikation nicht.
+function IPS_IsReplicationActive(): bool
+{
+    return ModuleTest::$ReplicationActive;
+}
+function IPS_GetReplicationMode(): int
+{
+    return ModuleTest::$ReplicationMode;
+}
+function IPS_IsReplicationFailoverActive(): bool
+{
+    return ModuleTest::$ReplicationFailover;
+}
+
 /**
  * Prüft Network, Configurator und Device als echte Instanzen an einem simulierten Stick.
  */
@@ -17,11 +31,18 @@ class ModuleTest extends TestCase
     private const NodeA = '000D6F0000111111';
     private const NodeB = '000D6F0000222222';
 
+    public static bool $ReplicationActive = false;
+    public static int $ReplicationMode = 1;
+    public static bool $ReplicationFailover = false;
+
     private int $StickID;
     private int $NetworkID;
 
     protected function setUp(): void
     {
+        self::$ReplicationActive = false;
+        self::$ReplicationMode = 1;
+        self::$ReplicationFailover = false;
         IPS\Kernel::reset();
         IPS\ModuleLoader::loadLibrary(__DIR__ . '/../library.json');
         IPS\ModuleLoader::loadLibrary(__DIR__ . '/stubs/IOStubs/library.json');
@@ -76,6 +97,112 @@ class ModuleTest extends TestCase
         IPS_ApplyChanges($this->NetworkID);
         $this->assertSame(IS_INACTIVE, $this->InstanceStatus($this->NetworkID));
         $this->assertSame([], PlugwiseTestStick::$Sent);
+    }
+
+    /**
+     * Zurückstufen: Symcon ruft ApplyChanges auf, während der IO noch aktiv sein kann.
+     */
+    public function testDemotedNetworkStopsAndKeepsValues(): void
+    {
+        $Values = $this->Values($this->NetworkID);
+        $this->assertNotEmpty($Values);
+        PlugwiseTestStick::$Sent = [];
+        self::$ReplicationActive = true;
+        IPS_ApplyChanges($this->NetworkID);
+        $this->assertSame(106, $this->InstanceStatus($this->NetworkID));
+        $this->Intf($this->StickID)->SetStatusForTest(106);
+        $this->Message($this->NetworkID, $this->StickID, IM_CHANGESTATUS, [106]);
+        $this->Message($this->NetworkID, 0, IPS_KERNELSTARTED, []);
+        $this->assertSame(106, $this->InstanceStatus($this->NetworkID));
+        $this->assertSame([], PlugwiseTestStick::$Sent);
+        $this->assertSame($Values, $this->Values($this->NetworkID));
+        foreach (['SearchNodes', 'DisableNetworkJoining', 'SyncTime'] as $Timer) {
+            $this->assertSame(0, $this->TimerInterval($this->NetworkID, $Timer), $Timer);
+        }
+    }
+
+    /**
+     * Im Fehlerstatus ruft Symcon kein ApplyChanges auf, dann zählt der Statuswechsel des IO.
+     */
+    public function testDemotedNetworkInErrorFollowsIO(): void
+    {
+        (new ReflectionMethod($this->Intf($this->NetworkID), 'SetStatus'))->invoke($this->Intf($this->NetworkID), 204);
+        self::$ReplicationActive = true;
+        $this->Intf($this->StickID)->SetStatusForTest(106);
+        $this->Message($this->NetworkID, $this->StickID, IM_CHANGESTATUS, [106]);
+        $this->assertSame(106, $this->InstanceStatus($this->NetworkID));
+    }
+
+    #[PHPUnit\Framework\Attributes\DataProvider('PromotionOrder')]
+    public function testPromotedNetworkStarts(bool $IOFirst): void
+    {
+        $DeviceID = $this->CreateDevice(self::NodeA);
+        self::$ReplicationActive = true;
+        $this->Intf($this->StickID)->SetStatusForTest(106);
+        IPS_ApplyChanges($this->NetworkID);
+        IPS_ApplyChanges($DeviceID);
+        $this->assertSame(0, $this->TimerInterval($DeviceID, \Plugwise\Node\Timer::RequestState));
+        self::$ReplicationActive = false;
+        $PromoteIO = function (): void
+        {
+            $this->Intf($this->StickID)->SetStatusForTest(IS_ACTIVE);
+            $this->Quiet(fn () => $this->Message($this->NetworkID, $this->StickID, IM_CHANGESTATUS, [IS_ACTIVE]));
+        };
+        if ($IOFirst) {
+            $PromoteIO();
+        }
+        $this->Quiet(fn () => IPS_ApplyChanges($this->NetworkID));
+        if (!$IOFirst) {
+            $this->assertSame(IS_INACTIVE, $this->InstanceStatus($this->NetworkID));
+            $PromoteIO();
+        }
+        $this->FinishSearch();
+        $this->assertSame(IS_ACTIVE, $this->InstanceStatus($this->NetworkID));
+        $this->assertCount(2, $this->FormValues($this->NetworkID));
+        $this->Quiet(fn () => $this->Message($DeviceID, $this->NetworkID, IM_CHANGESTATUS, [IS_ACTIVE]));
+        $this->assertGreaterThan(0, $this->TimerInterval($DeviceID, \Plugwise\Node\Timer::RequestState));
+    }
+
+    public static function PromotionOrder(): array
+    {
+        return ['IO zuerst' => [true], 'Network zuerst' => [false]];
+    }
+
+    /**
+     * Schalten und Abfragen melden den StandBy, das Gerät gilt aber nicht als ausgefallen.
+     */
+    public function testDeviceInStandbyKeepsReachableAndStatus(): void
+    {
+        $DeviceID = $this->CreateDevice(self::NodeA);
+        $Device = $this->Intf($DeviceID);
+        $ReachableID = IPS_GetObjectIDByIdent('Reachable', $DeviceID);
+        (new ReflectionMethod($Device, 'SetValue'))->invoke($Device, 'Reachable', true);
+        (new ReflectionMethod($Device, 'SetStatus'))->invoke($Device, IS_ACTIVE);
+        self::$ReplicationActive = true;
+        PlugwiseTestStick::$Sent = [];
+        foreach ([fn () => $Device->RequestState(), fn () => $Device->SwitchMode(true)] as $Call) {
+            ob_start();
+            $Result = $Call();
+            $Output = ob_get_clean();
+            $this->assertFalse($Result);
+            $this->assertNotSame('', $Output);
+        }
+        $this->assertSame([], PlugwiseTestStick::$Sent);
+        $this->assertTrue(GetValue($ReachableID));
+        $this->assertSame(IS_ACTIVE, $this->InstanceStatus($DeviceID));
+    }
+
+    /**
+     * Nur der Slave im StandBy hält still: nicht im Modus Parallel und nicht, solange er den Master vertritt.
+     */
+    public function testParallelModeAndFailoverKeepNetworkRunning(): void
+    {
+        self::$ReplicationActive = true;
+        foreach ([[0, false], [1, true]] as [self::$ReplicationMode, self::$ReplicationFailover]) {
+            $this->Quiet(fn () => IPS_ApplyChanges($this->NetworkID));
+            $this->FinishSearch();
+            $this->assertSame(IS_ACTIVE, $this->InstanceStatus($this->NetworkID));
+        }
     }
 
     public function testKernelStartedStartsWaitingNetwork(): void
@@ -231,6 +358,15 @@ class ModuleTest extends TestCase
     private function CreateDevice(string $NodeMAC): int
     {
         return $this->CreateChild(\Plugwise\GUID::Node, ['NodeMAC' => $NodeMAC]);
+    }
+
+    private function Values(int $InstanceID): array
+    {
+        $Values = [];
+        foreach (IPS_GetChildrenIDs($InstanceID) as $VariableID) {
+            $Values[IPS_GetObject($VariableID)['ObjectIdent']] = GetValue($VariableID);
+        }
+        return $Values;
     }
 
     private function FinishSearch(): void

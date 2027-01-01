@@ -7,7 +7,7 @@ declare(strict_types=1);
  * @author        Michael Tröger <nall4chan@gmail.com>
  * @copyright     2017-2026 Michael Tröger
  * @license       Custom Non-Commercial Share-Alike License (see LICENSE)
- * @version       2.11
+ * @version       2.12
  */
 require_once __DIR__ . '/../libs/Plugwise.php';  // diverse Klassen
 
@@ -19,7 +19,7 @@ require_once __DIR__ . '/../libs/Plugwise.php';  // diverse Klassen
  * @author        Michael Tröger <nall4chan@gmail.com>
  * @copyright     2017-2026 Michael Tröger
  * @license       Custom Non-Commercial Share-Alike License (see LICENSE)
- * @version       2.11
+ * @version       2.12
  * @property int $ParentID Die InstanzeID des IO-Parent
  * @method int RegisterParent()
  * @method bool IORequestAction(string $Ident, mixed $Value)

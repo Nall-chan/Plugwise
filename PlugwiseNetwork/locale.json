@@ -24,6 +24,8 @@
             "MESSAGE:OK. Node accepted exclude request.": "MESSAGE:OK. Node hat das entfernen aus dem Netzwerk bestätigt.",
             "Exclude of node failed.": "Entfernen des Node fehlgeschlagen.",
             "RF-Stick online": "RF-Stick online",
+            "Standby: this system is a slave and does not connect to the stick": "StandBy: Dieses System ist ein Slave und verbindet sich nicht mit dem Stick",
+            "This system is in standby, no request is sent.": "Dieses System ist im StandBy, es wird keine Anfrage gesendet.",
             "Network not online": "Netzwerk nicht online",
             "RF-Stick not found": "RF-Stick nicht gefunden",
             "Circle+ missing / No PAN ID": "Circle+ fehlt / Keine PAN ID",

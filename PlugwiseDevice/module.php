@@ -7,7 +7,7 @@ declare(strict_types=1);
  * @author        Michael Tröger <nall4chan@gmail.com>
  * @copyright     2017-2026 Michael Tröger
  * @license       Custom Non-Commercial Share-Alike License (see LICENSE)
- * @version       2.11
+ * @version       2.12
  */
 require_once __DIR__ . '/../libs/Plugwise.php';  // diverse Klassen
 eval('declare(strict_types=1);namespace PlugwiseDevice {?>' . file_get_contents(__DIR__ . '/../libs/helper/VariableHelper.php') . '}');
@@ -19,7 +19,7 @@ eval('declare(strict_types=1);namespace PlugwiseDevice {?>' . file_get_contents(
  * @author        Michael Tröger <nall4chan@gmail.com>
  * @copyright     2017-2026 Michael Tröger
  * @license       Custom Non-Commercial Share-Alike License (see LICENSE)
- * @version       2.11
+ * @version       2.12
  * @property int $ParentID Die InstanzeID des IO-Parent
  * @property int  $Type Typ des Gerätes
  * @property bool $isCalib
@@ -33,6 +33,7 @@ eval('declare(strict_types=1);namespace PlugwiseDevice {?>' . file_get_contents(
  * @method void SetValueInteger(string $Ident, int $value)
  * @method void SetValueString(string $Ident, string $value)
  * @method int RegisterParent()
+ * @method bool IsReplicationStandby()
  * @method bool IORequestAction(string $Ident, mixed $Value)
  * @method void IOMessageSink(int $TimeStamp, int $SenderID, int $Message, array $Data)
  */
@@ -43,6 +44,7 @@ class PlugwiseDevice extends IPSModuleStrict
         \Plugwise\FormHelper,
         \PlugwiseDevice\VariableHelper,
         \Plugwise\VariableProfileHelper,
+        \Plugwise\ReplicationStandby,
         \Plugwise\InstanceStatus {
             \Plugwise\InstanceStatus::MessageSink as IOMessageSink;
             \Plugwise\InstanceStatus::RequestAction as IORequestAction;
@@ -123,6 +125,12 @@ class PlugwiseDevice extends IPSModuleStrict
         $this->RegisterMessage(0, IPS_KERNELSTARTED);
         $this->RegisterMessage($this->InstanceID, FM_CONNECT);
         $this->RegisterMessage($this->InstanceID, FM_DISCONNECT);
+        // Slave einer Replikation: keine Abfragen und keine Änderung an Variablen, die Daten kommen vom Master.
+        if ($this->IsReplicationStandby()) {
+            $this->RegisterParent();
+            $this->IOChangeState(IS_INACTIVE);
+            return;
+        }
         $this->RegisterVariableBoolean(
             'Reachable',
             $this->Translate('Reachable'),
@@ -563,6 +571,9 @@ class PlugwiseDevice extends IPSModuleStrict
      */
     public function ReceiveData(string $JSONString): string
     {
+        if ($this->IsReplicationStandby()) {
+            return '';
+        }
         $Data = json_decode($JSONString);
         $PlugwiseData = new \Plugwise\Frame($Data);
         $this->Decode($PlugwiseData);
@@ -582,7 +593,7 @@ class PlugwiseDevice extends IPSModuleStrict
         $this->SetTimerInterval(\Plugwise\Node\Timer::RequestState, 0);
         $this->SetTimerInterval(\Plugwise\Node\Timer::SetTime, 0);
         // Ohne aktiven Parent oder ohne MAC (z.B. per Skript angelegt) tut die Instanz nichts, der Status bleibt unverändert.
-        if (($State != IS_ACTIVE) || !$this->HasActiveParent()) {
+        if (($State != IS_ACTIVE) || !$this->HasActiveParent() || $this->IsReplicationStandby()) {
             return;
         }
         $this->RegisterAtNetwork();
@@ -751,6 +762,11 @@ class PlugwiseDevice extends IPSModuleStrict
      */
     private function Send(\Plugwise\Frame $PlugwiseData): bool|\Plugwise\Frame
     {
+        // Kein Fehler des Gerätes, daher bleiben „Erreichbar“ und der Instanzstatus unverändert.
+        if ($this->IsReplicationStandby()) {
+            echo $this->Translate(\Plugwise\Replication::StandbyMessage) . PHP_EOL;
+            return false;
+        }
         $NodeMAC = trim($this->ReadPropertyString(\Plugwise\Node\Property::NodeMAC));
         if ($NodeMAC == '') {
             echo $this->Translate('Device MAC is not configured.') . PHP_EOL;

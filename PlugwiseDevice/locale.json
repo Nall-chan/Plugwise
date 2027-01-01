@@ -33,6 +33,7 @@
             "Power current": "Leistung Aktuell",
             "Power average": "Leistung Durchschnitt",
             "Consumption overall": "Verbrauch Gesamt",
+            "This system is in standby, no request is sent.": "Dieses System ist im StandBy, es wird keine Anfrage gesendet.",
             "Timeout error": "Zeitüberschreitung",
             "Error on send data": "Fehler beim senden der Daten",
             "Node not reachable": "Node nicht erreichbar",

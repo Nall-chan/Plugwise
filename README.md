@@ -96,6 +96,10 @@ Stellt die Messwerte eines Gerätes in Variablen dar und schaltet das Gerät.
 |   Plugwise Network    |   Splitter   | PLUGWISE | {7C20491F-F145-4F1C-A69C-AAE1F60F5BD5} |
 ### 2. Changelog
 
+**Version 2.12:**
+
+- Interne Verbesserungen
+
 **Version 2.11:**
 
 **Neue Funktionen:**
